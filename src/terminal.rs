@@ -2,6 +2,7 @@
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
 mod drag_paths;
+mod smear;
 
 use crate::hc::{Core, Stream};
 use crate::vt::{self, CursorShape, Rgb, Select, Vt};
@@ -178,6 +179,7 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    cursor_smear: smear::CursorSmear,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -405,6 +407,7 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                cursor_smear: smear::CursorSmear::default(),
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -2770,6 +2773,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
         let w = cell.width * if wide { 2.0 } else { 1.0 };
         let color = hsla(cur.color);
         let p = at(x, y);
+        let cursor_rect = match (focused, cur.shape) {
+            (true, CursorShape::Bar) => snap_box(Bounds::new(p, size(px(2.0), cell.height))),
+            (true, CursorShape::Underline) => snap_box(Bounds::new(p + point(px(0.0), cell.height - px(2.0)), size(w, px(2.0)))),
+            _ => snap_box(Bounds::new(p, size(w, cell.height))),
+        };
+        grid.borrow_mut().cursor_smear.paint(cursor_rect, color, focused, origin, window);
         match (focused, cur.shape) {
             (true, CursorShape::Block) => {
                 window.paint_quad(fill(snap_box(Bounds::new(p, size(w, cell.height))), color));

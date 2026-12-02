@@ -540,7 +540,7 @@ pub struct AppWindow {
     /// Where a press on a `window_drag` node started, until it moves the window.
     drag_from: Option<Point<Pixels>>,
     titlebar_applied: Option<(crate::layout::Titlebar, Option<[f32; 2]>)>,
-    blur_applied: bool,
+    blur_applied: gpui::WindowBackgroundAppearance,
     focused_pane: Option<String>,
     /// The mod block holding the keyboard for directional navigation.
     focused_block: Option<String>,
@@ -662,7 +662,7 @@ impl AppWindow {
             drag_from: None,
             titlebar_applied: None,
             // Windows open opaque: leave the platform alone until a layout asks for blur.
-            blur_applied: false,
+            blur_applied: gpui::WindowBackgroundAppearance::Opaque,
             focused_pane: None,
             focused_block: None,
             synced_model_pane: None,
@@ -780,6 +780,15 @@ impl AppWindow {
                 }
             }
         }));
+        if let Some(omarchy_rx) = crate::omarchy::watch() {
+            w._tasks.push(cx.spawn_in(window, async move |this, cx| {
+                while omarchy_rx.recv().await.is_ok() {
+                    if this.update(cx, |this, cx| { this.refresh_snapshot_mods(cx); cx.notify(); }).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         w._tasks.push(cx.spawn_in(window, async move |this, cx| {
             // The terminals come from the core's events (a snapshot, then each
             // change), not from listing them all every tick; machines, which
@@ -4964,7 +4973,7 @@ impl AppWindow {
     /// How much a frame's `veil` fades this pane: the shown tab's panes but
     /// its selected one, none while it is zoomed.
     fn veil(&self, veil: Option<f32>, pane: &str) -> Option<f32> {
-        let v = veil?;
+        let v = crate::omarchy::pane_veil(veil)?;
         let tab = self.model.active_tab()?;
         (tab.zoomed.is_none() && tab.focused_pane().as_deref() != Some(pane)).then_some(v.clamp(0., 1.))
     }
