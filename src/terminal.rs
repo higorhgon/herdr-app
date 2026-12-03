@@ -641,7 +641,8 @@ impl TerminalView {
     fn ingest(&mut self, batch: impl IntoIterator<Item = Stream>, cx: &mut Context<Self>) -> bool {
         let mut open = true;
         let title = {
-            let mut g = self.grid.borrow_mut();
+            let mut guard = self.grid.borrow_mut();
+            let g = &mut *guard;
             for item in batch {
                 match item {
                     Stream::Data(bytes) => {
@@ -649,6 +650,7 @@ impl TerminalView {
                         g.vt.write(&bytes);
                         let [clipboard, primary] = g.vt.take_clipboard();
                         if let Some(text) = clipboard {
+                            g.copy_fx.start_for_text(&mut g.vt, &text);
                             cx.write_to_clipboard(ClipboardItem::new_string(text));
                         }
                         #[cfg(target_os = "linux")]
