@@ -1,0 +1,129 @@
+name: AppImage
+
+# Gera o AppImage do herdr-app em Ubuntu 22.04 LTS (para máxima compatibilidade
+# de glibc). Reaproveitado pelo workflow de release e também disparável
+# manualmente para testar isolado.
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Tag da release (em branco usa v<versão do Cargo.toml>)"
+        required: false
+        type: string
+        default: ""
+    outputs:
+      versao:
+        description: "Versão lida do Cargo.toml"
+        value: ${{ jobs.appimage.outputs.versao }}
+      tag:
+        description: "Tag final da release"
+        value: ${{ jobs.appimage.outputs.tag }}
+  workflow_dispatch:
+
+env:
+  RUST_TOOLCHAIN: 1.95.0
+  ZIG_VERSION: 0.16.0
+
+jobs:
+  appimage:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+
+    outputs:
+      versao: ${{ steps.pacote.outputs.versao }}
+      tag: ${{ steps.pacote.outputs.tag }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Cache do Cargo e target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: appimage-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            appimage-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+
+      - name: Dependências de compilação
+        timeout-minutes: 10
+        run: |
+          scripts/ci-apt \
+            pkg-config clang libclang-dev \
+            libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev
+
+      - name: Compila o herdr-app
+        run: cargo build --release --locked
+
+      - name: Gera o AppImage
+        id: pacote
+        env:
+          TAG_PEDIDA: ${{ inputs.tag }}
+          ARCH: x86_64
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          versao="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          appdir="build/AppDir"
+          rm -rf "$appdir" dist
+          mkdir -p "$appdir/usr/bin" "$appdir/usr/share/licenses/herdr-app" dist
+
+          cp target/release/herdr-app "$appdir/usr/bin/herdr-app"
+          cp assets/icons/herdr-ui-icon-clean.png "$appdir/herdr-app.png"
+          cp LICENSE THIRD-PARTY-NOTICES "$appdir/usr/share/licenses/herdr-app/"
+
+          cat > "$appdir/herdr-app.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=Herdr
+          Comment=Terminals and coding agents that keep running
+          Exec=herdr-app
+          Icon=herdr-app
+          Terminal=false
+          Categories=Development;System;TerminalEmulator;
+          StartupWMClass=herdr-app
+          EOF
+
+          cat > "$appdir/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/herdr-app" "$@"
+          EOF
+          chmod +x "$appdir/AppRun"
+
+          curl -fL --retry 3 \
+            "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" \
+            -o "$RUNNER_TEMP/appimagetool"
+          chmod +x "$RUNNER_TEMP/appimagetool"
+
+          arquivo="dist/herdr-app-$versao-x86_64.AppImage"
+          "$RUNNER_TEMP/appimagetool" "$appdir" "$arquivo"
+          chmod +x "$arquivo"
+          "$arquivo" --appimage-extract-and-run --version
+
+          tag="$TAG_PEDIDA"
+          [ -n "$tag" ] || tag="v$versao"
+          {
+            echo "versao=$versao"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: herdr-app-linux-x64
+          path: dist/*.AppImage
+          if-no-files-found: error
+          retention-days: 7

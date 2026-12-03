@@ -1,0 +1,134 @@
+name: Windows
+
+# Build do herdr-app para Windows x64, reaproveitado pelo workflow de release
+# (gera zip portátil e instalador Inno Setup) e disparável manualmente.
+on:
+  workflow_call:
+    inputs:
+      empacotar:
+        description: "Gerar zip, instalador e subir artefatos (usado na release)"
+        required: false
+        type: boolean
+        default: true
+  workflow_dispatch:
+    inputs:
+      empacotar:
+        description: "Gerar zip, instalador e subir artefatos"
+        required: false
+        type: boolean
+        default: true
+
+env:
+  RUST_TOOLCHAIN: 1.95.0
+  ZIG_VERSION: 0.16.0
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+
+      - name: Cache do Cargo e target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: windows-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            windows-v1-${{ env.RUST_TOOLCHAIN }}-zig${{ env.ZIG_VERSION }}-
+
+      - name: Configura LIBCLANG_PATH
+        shell: bash
+        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+
+      - name: Compila
+        shell: bash
+        run: cargo build --release --locked
+
+      - name: Monta a pasta do pacote
+        shell: bash
+        run: |
+          versao="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          pasta="herdr-app-$versao-windows-x64"
+          rm -rf dist
+          mkdir -p "dist/$pasta"
+          cp target/release/herdr-app.exe "dist/$pasta/"
+          cp assets/icons/herdr-ui-icon-clean.svg "dist/$pasta/herdr-app.svg"
+          cp LICENSE THIRD-PARTY-NOTICES "dist/$pasta/"
+          echo "PASTA=$pasta" >> "$GITHUB_ENV"
+          echo "VERSAO=$versao" >> "$GITHUB_ENV"
+
+      - name: Confere que o executável sobe
+        shell: bash
+        run: |
+          "dist/$PASTA/herdr-app.exe" --version
+
+      - name: Gera o zip (portátil)
+        if: ${{ inputs.empacotar }}
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist/$env:PASTA" -DestinationPath "dist/$env:PASTA.zip" -Force
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Gera o instalador
+        if: ${{ inputs.empacotar }}
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $fonte = (Resolve-Path "dist/$env:PASTA").Path
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:VERSAO" "/DSourceDir=$fonte" "/Odist" packaging/windows/herdr-app.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem dist | Format-Table Name, Length
+
+      - name: Confere o instalador (instala, confere os atalhos, desinstala)
+        if: ${{ inputs.empacotar }}
+        shell: pwsh
+        run: |
+          $setup = (Get-ChildItem dist -Filter *-setup.exe).FullName
+          $destino = Join-Path $env:RUNNER_TEMP "herdr-app-instalado"
+          $log = Join-Path $env:RUNNER_TEMP "instalador.log"
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList @(
+              "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$destino",
+              "/TASKS=startmenuicon,desktopicon", "/LOG=$log")
+          if ($p.ExitCode -ne 0) { Get-Content $log -Tail 40; throw "instalador saiu com $($p.ExitCode)" }
+
+          $falhou = $false
+          foreach ($item in @(
+              "$destino\herdr-app.exe",
+              "$destino\unins000.exe",
+              "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\Herdr.lnk",
+              "$env:PUBLIC\Desktop\Herdr.lnk")) {
+              if (Test-Path $item) { "ok: $item" } else { "FALTA: $item"; $falhou = $true }
+          }
+          if ($falhou) { Get-Content $log -Tail 40; throw "instalação incompleta" }
+
+          $u = Start-Process "$destino\unins000.exe" -Wait -PassThru -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES"
+          if ($u.ExitCode -ne 0) { throw "desinstalador saiu com $($u.ExitCode)" }
+          Start-Sleep -Seconds 2
+          if (Test-Path "$destino\herdr-app.exe") { throw "o desinstalador deixou o executável" }
+          "desinstalado"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.empacotar }}
+        with:
+          name: herdr-app-windows-x64
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+          if-no-files-found: error
+          retention-days: 7
