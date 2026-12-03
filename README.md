@@ -1,5 +1,7 @@
 # Herdr
 
+[![CI](https://github.com/higorhgon/herdr-app/actions/workflows/ci.yml/badge.svg)](https://github.com/higorhgon/herdr-app/actions/workflows/ci.yml)
+
 Herdr is a desktop app for terminals and coding agents. Keep work in spaces, see which agents need you, and leave terminals running when you close the window.
 
 ## Install
