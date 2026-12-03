@@ -1,6 +1,7 @@
 //! A pane showing one core terminal: bytes in from the core, frames drawn
 //! with GPUI, keys and mouse encoded by libghostty-vt and sent back.
 
+mod copy_fx;
 mod drag_paths;
 mod smear;
 
@@ -180,6 +181,7 @@ struct Grid {
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
     cursor_smear: smear::CursorSmear,
+    copy_fx: copy_fx::CopyFx,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -408,6 +410,7 @@ impl TerminalView {
                 marked: None,
                 cursor_at: None,
                 cursor_smear: smear::CursorSmear::default(),
+                copy_fx: copy_fx::CopyFx::default(),
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -954,12 +957,19 @@ impl TerminalView {
     /// Returns whether anything was copied. Does not clear the selection: mouse
     /// copy-on-select uses this and keeps the highlight.
     pub fn copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.grid.borrow().vt.selection_text() else {
-            return false;
+        let text = {
+            let mut guard = self.grid.borrow_mut();
+            let g = &mut *guard;
+            let Some(text) = g.vt.selection_text() else {
+                return false;
+            };
+            g.copy_fx.start(&mut g.vt);
+            text
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         #[cfg(target_os = "linux")]
         cx.write_to_primary(ClipboardItem::new_string(text));
+        cx.notify();
         true
     }
 
@@ -2766,6 +2776,12 @@ fn paint_grid(bounds: Bounds<Pixels>, grid: &Rc<RefCell<Grid>>, focused: bool, f
     }
 
     paint_images(ImageLayer::AboveText, window);
+    {
+        let mut guard = grid.borrow_mut();
+        let g = &mut *guard;
+        let sb = g.vt.scrollbar();
+        g.copy_fx.paint(origin, cell, (sb.offset, sb.total), window);
+    }
 
     if let Some(cur) = frame.cursor {
         let (x, y) = (cur.x as usize, cur.y as usize);
