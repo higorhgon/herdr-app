@@ -43,6 +43,24 @@ impl CopyFx {
         }
         let frame = vt.frame();
         let spans = collect_selected_spans(&frame);
+        self.begin(spans, vt);
+    }
+
+    /// Starts the copy animation for OSC 52 clipboard writes (used by TUI
+    /// agents like Claude Code, Antigravity, Neovim) by locating the copied
+    /// text on the visible viewport. Does nothing if the text is not on screen.
+    pub fn start_for_text(&mut self, vt: &mut vt::Vt, text: &str) {
+        if !crate::omarchy::config().copy_animation || cfg!(test) || text.trim().is_empty() {
+            return;
+        }
+        let frame = vt.frame();
+        let spans = find_text_spans(&frame, text);
+        if !spans.is_empty() {
+            self.begin(spans, vt);
+        }
+    }
+
+    fn begin(&mut self, spans: Vec<CopySpan>, vt: &vt::Vt) {
         if spans.is_empty() {
             self.clear();
             return;
@@ -202,9 +220,118 @@ fn collect_selected_spans(frame: &vt::Frame) -> Vec<CopySpan> {
     out
 }
 
+fn row_text_and_cols(row: &[vt::Cell]) -> (String, Vec<usize>) {
+    let mut s = String::with_capacity(row.len());
+    let mut cols = Vec::with_capacity(row.len());
+    let mut skip_wide_tail = false;
+    for (x, cell) in row.iter().enumerate() {
+        if skip_wide_tail {
+            skip_wide_tail = false;
+            continue;
+        }
+        let text = if cell.text.is_empty() { " " } else { cell.text.as_str() };
+        for _ in text.bytes() {
+            cols.push(x);
+        }
+        s.push_str(text);
+        if cell.wide {
+            skip_wide_tail = true;
+        }
+    }
+    (s, cols)
+}
+
+fn match_in_row(row_str: &str, cols: &[usize], row_len: usize, needle: &str) -> Option<(u16, u16)> {
+    let byte_start = row_str.find(needle)?;
+    let byte_end = byte_start + needle.len();
+    let x0 = *cols.get(byte_start)?;
+    let x1 = cols.get(byte_end).copied().unwrap_or(row_len).max(x0 + 1);
+    Some((x0 as u16, x1 as u16))
+}
+
+fn find_text_spans(frame: &vt::Frame, text: &str) -> Vec<CopySpan> {
+    let lines: Vec<&str> = text.lines().map(str::trim_end).collect();
+    if lines.is_empty() || lines.iter().all(|l| l.is_empty()) {
+        return Vec::new();
+    }
+
+    let rendered: Vec<(String, Vec<usize>, usize)> = frame
+        .rows
+        .iter()
+        .map(|row| {
+            let (s, cols) = row_text_and_cols(row);
+            (s, cols, row.len())
+        })
+        .collect();
+
+    if lines.len() == 1 {
+        let needle = lines[0];
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        // Prefer the lowest matching row on screen (closest to recent output/prompt).
+        for (r, (s, cols, len)) in rendered.iter().enumerate().rev() {
+            if let Some((x0, x1)) = match_in_row(s, cols, *len, needle) {
+                return vec![CopySpan { row: r as u16, x0, x1 }];
+            }
+        }
+        return Vec::new();
+    }
+
+    // Multi-line match: find a contiguous block of rows where every non-empty
+    // copied line appears on its corresponding row.
+    if lines.len() <= rendered.len() {
+        for start in (0..=rendered.len() - lines.len()).rev() {
+            let mut spans = Vec::new();
+            let mut ok = true;
+            for (i, &line) in lines.iter().enumerate() {
+                if line.is_empty() {
+                    continue;
+                }
+                let (s, cols, len) = &rendered[start + i];
+                if let Some((x0, x1)) = match_in_row(s, cols, *len, line) {
+                    spans.push(CopySpan { row: (start + i) as u16, x0, x1 });
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok && !spans.is_empty() {
+                return spans;
+            }
+        }
+    }
+
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::rc::Rc;
+
+    fn make_row(s: &str) -> Rc<Vec<vt::Cell>> {
+        Rc::new(
+            s.chars()
+                .map(|ch| vt::Cell {
+                    text: if ch == ' ' { String::new() } else { ch.to_string() },
+                    ..Default::default()
+                })
+                .collect(),
+        )
+    }
+
+    fn make_frame(lines: &[&str]) -> vt::Frame {
+        vt::Frame {
+            rows: lines.iter().map(|l| make_row(l)).collect(),
+            all: true,
+            cursor: None,
+            cursor_cell: None,
+            bg: vt::Rgb(0, 0, 0),
+            alt_screen: false,
+            search_spans: Vec::new(),
+        }
+    }
 
     #[test]
     fn lift_curve_rises_holds_and_settles() {
@@ -212,5 +339,26 @@ mod tests {
         assert!((lift_curve(0.45) - 1.0).abs() < 1e-5);
         assert!(lift_curve(1.0).abs() < 1e-5);
         assert!(lift_curve(0.18) > 0.4 && lift_curve(0.18) < 0.6);
+    }
+
+    #[test]
+    fn finds_single_and_multiline_osc52_text_on_viewport() {
+        let frame = make_frame(&[
+            "  first line  ",
+            "  hello world ",
+            "  second line ",
+        ]);
+        assert_eq!(
+            find_text_spans(&frame, "hello world"),
+            vec![CopySpan { row: 1, x0: 2, x1: 13 }]
+        );
+        assert_eq!(
+            find_text_spans(&frame, "hello world\nsecond line"),
+            vec![
+                CopySpan { row: 1, x0: 2, x1: 13 },
+                CopySpan { row: 2, x0: 2, x1: 13 },
+            ]
+        );
+        assert!(find_text_spans(&frame, "not on screen").is_empty());
     }
 }
