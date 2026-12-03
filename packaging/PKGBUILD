@@ -1,0 +1,82 @@
+# Maintainer: Higor Henrique <higorlhp2@gmail.com>
+
+pkgname=herdr-app-git
+pkgver=0.1.18.r0.g0000000
+pkgrel=1
+_zigver=0.16.0
+pkgdesc="Native GPUI desktop client for Herdr (Omarchy fork with opacity modes, pane dimming, and cursor smear)"
+arch=('x86_64')
+url="https://github.com/higorhgon/herdr-app"
+license=('Apache-2.0')
+depends=(
+    'fontconfig'
+    'freetype2'
+    'hicolor-icon-theme'
+    'libxcb'
+    'libxkbcommon'
+    'libxkbcommon-x11'
+    'vulkan-icd-loader'
+    'wayland'
+)
+makedepends=(
+    'cargo'
+    'clang'
+    'git'
+    'pkgconf'
+    'rust'
+    'vulkan-headers'
+)
+provides=('herdr-app')
+conflicts=('herdr-app')
+options=('!lto')
+source=(
+    "$pkgname::git+$url.git"
+    "https://ziglang.org/download/$_zigver/zig-x86_64-linux-$_zigver.tar.xz"
+)
+sha256sums=(
+    'SKIP'
+    '70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00'
+)
+
+pkgver() {
+    cd "$srcdir/$pkgname"
+    local ver
+    ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+    printf '%s.r%s.g%s' "$ver" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+prepare() {
+    cd "$srcdir/$pkgname"
+    git submodule update --init --depth 1
+    export RUSTUP_TOOLCHAIN=stable
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+    cd "$srcdir/$pkgname"
+    export RUSTUP_TOOLCHAIN=stable
+    export CARGO_TARGET_DIR=target
+    export ZIG="$srcdir/zig-x86_64-linux-$_zigver/zig"
+    cargo build --release --locked
+}
+
+package() {
+    cd "$srcdir/$pkgname"
+    install -Dm755 target/release/herdr-app "$pkgdir/usr/bin/herdr-app"
+    install -Dm644 assets/icons/herdr-ui-icon-clean.svg \
+        "$pkgdir/usr/share/icons/hicolor/scalable/apps/herdr-app.svg"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 THIRD-PARTY-NOTICES "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES"
+
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/herdr-app.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Herdr
+Comment=Terminals and coding agents that keep running
+Exec=/usr/bin/herdr-app
+Icon=herdr-app
+Terminal=false
+Categories=Development;System;TerminalEmulator;
+StartupWMClass=herdr-app
+EOF
+}
