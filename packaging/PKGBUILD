@@ -48,8 +48,6 @@ pkgver() {
 prepare() {
     cd "$srcdir/$pkgname"
     git submodule update --init --depth 1
-    export RUSTUP_TOOLCHAIN=stable
-    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
 }
 
 build() {
@@ -57,6 +55,7 @@ build() {
     export RUSTUP_TOOLCHAIN=stable
     export CARGO_TARGET_DIR=target
     export ZIG="$srcdir/zig-x86_64-linux-$_zigver/zig"
+    cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
     cargo build --release --locked
 }
 
