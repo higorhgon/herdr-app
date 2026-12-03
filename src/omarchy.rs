@@ -43,6 +43,8 @@ pub struct CustomConfig {
     pub cursor_smear: bool,
     /// Cursor smear trail duration in milliseconds.
     pub cursor_smear_ms: u64,
+    /// Enable the Renux-style lift + glint animation when copying text.
+    pub copy_animation: bool,
 }
 
 impl Default for CustomConfig {
@@ -51,6 +53,7 @@ impl Default for CustomConfig {
             inactive_pane_dim: 0.35,
             cursor_smear: true,
             cursor_smear_ms: 170,
+            copy_animation: true,
         }
     }
 }
