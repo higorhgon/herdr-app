@@ -141,12 +141,13 @@ impl CopyFx {
         let shadow = [BoxShadow::new(px(0.0), px(3.0 * lift), hsla(0.0, 0.0, 0.0, 0.32 * lift))
             .blur_radius(px(12.0 * lift))];
 
-        let clear = hsla(0.0, 0.0, 1.0, 0.0);
-        let peak = hsla(0.0, 0.0, 1.0, 0.34);
+        let accent = crate::settings::color("accent");
+        let clear = accent.opacity(0.0);
+        let peak = accent.opacity(0.42);
         let left_grad = linear_gradient(90.0, linear_color_stop(clear, 0.0), linear_color_stop(peak, 1.0));
         let right_grad = linear_gradient(90.0, linear_color_stop(peak, 0.0), linear_color_stop(clear, 1.0));
-        let tint = hsla(0.0, 0.0, 1.0, 0.10 * lift);
-        let rim = hsla(0.0, 0.0, 1.0, 0.22 * lift);
+        let tint = accent.opacity(0.14 * lift);
+        let rim = accent.opacity(0.32 * lift);
 
         for s in &self.spans {
             let x0 = ox + s.x0 as f32 * cw - pad;
